@@ -1,0 +1,527 @@
+# 📦 Boilerplate Backend – DID Web (Veramo)
+
+## Architecture propre & séparation des responsabilités (Node.js + TypeScript)
+
+---
+
+# 🧭 1. Objectif
+
+Fournir une structure backend :
+
+* scalable
+* maintenable
+* conforme DID + Verifiable Credentials
+* basée sur une **clean architecture stricte**
+
+---
+
+# 🏗️ 2. Structure globale du projet
+
+```bash
+src/
+│
+├── config/                # configuration globale (env, db, veramo)
+│
+├── modules/               # découpage par domaine métier
+│   ├── auth/
+│   ├── issuer/
+│   ├── credential/
+│   ├── verification/
+│
+├── controllers/           # couche HTTP
+├── services/              # logique métier
+├── repositories/          # accès DB
+├── middlewares/           # auth, validation
+├── routes/                # routing API
+├── utils/                 # helpers
+├── types/                 # types globaux
+│
+├── app.ts                 # app express
+└── server.ts              # point d’entrée
+```
+
+---
+
+# 🧩 3. Principe d’architecture
+
+## 🔥 Règle absolue
+
+> Controller → Service → Repository
+
+---
+
+## 🎮 Controller (HTTP layer)
+
+* reçoit la requête
+* valide les données
+* appelle le service
+* retourne la réponse
+
+❌ aucune logique métier
+
+---
+
+## 🧠 Service (Business logic)
+
+* cœur du système
+* contient toute la logique DID / VC
+* appelle Veramo
+* orchestre les actions
+
+---
+
+## 🗄️ Repository (Data layer)
+
+* accès base de données
+* aucune logique métier
+* uniquement CRUD
+
+---
+
+## 🔐 Middleware
+
+* auth JWT
+* validation
+* gestion erreurs
+
+---
+
+# ⚙️ 4. Setup initial
+
+## 📄 server.ts
+
+```ts
+import app from './app'
+
+const PORT = process.env.PORT || 3000
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`)
+})
+```
+
+---
+
+## 📄 app.ts
+
+```ts
+import express from 'express'
+import routes from './routes'
+
+const app = express()
+
+app.use(express.json())
+app.use('/api/v1', routes)
+
+export default app
+```
+
+---
+
+# 🛣️ 5. Routing global
+
+## 📄 routes/index.ts
+
+```ts
+import { Router } from 'express'
+import authRoutes from '../modules/auth/auth.routes'
+import issuerRoutes from '../modules/issuer/issuer.routes'
+import credentialRoutes from '../modules/credential/credential.routes'
+import verificationRoutes from '../modules/verification/verification.routes'
+
+const router = Router()
+
+router.use('/auth', authRoutes)
+router.use('/issuers', issuerRoutes)
+router.use('/credentials', credentialRoutes)
+router.use('/verify', verificationRoutes)
+
+export default router
+```
+
+---
+
+# 🔐 6. Module AUTH
+
+## 📄 modules/auth/auth.controller.ts
+
+```ts
+import { Request, Response } from 'express'
+import authService from '../../services/auth.service'
+
+export const register = async (req: Request, res: Response) => {
+  const result = await authService.register(req.body)
+  res.json(result)
+}
+```
+
+---
+
+## 📄 services/auth.service.ts
+
+```ts
+import userRepository from '../repositories/user.repository'
+import bcrypt from 'bcrypt'
+import jwt from 'jsonwebtoken'
+
+class AuthService {
+  async register(data: any) {
+    const hashed = await bcrypt.hash(data.password, 10)
+
+    const user = await userRepository.create({
+      email: data.email,
+      password: hashed
+    })
+
+    const token = jwt.sign(
+      { sub: user.id },
+      process.env.JWT_SECRET!,
+      { expiresIn: '1h' }
+    )
+
+    return { user, token }
+  }
+}
+
+export default new AuthService()
+```
+
+---
+
+# 🌐 7. Module ISSUER (did:web)
+
+---
+
+## 📄 issuer.controller.ts
+
+```ts
+import { Request, Response } from 'express'
+import issuerService from '../../services/issuer.service'
+
+export const registerDomain = async (req: Request, res: Response) => {
+  const result = await issuerService.registerDomain(req.user.id, req.body.domain)
+  res.json(result)
+}
+```
+
+---
+
+## 📄 issuer.service.ts
+
+```ts
+import issuerRepository from '../repositories/issuer.repository'
+import { createDidWebDocument } from '../utils/did.util'
+import { generateKeyPair } from '../utils/crypto.util'
+
+class IssuerService {
+  async registerDomain(userId: string, domain: string) {
+    const { publicKey, privateKey } = generateKeyPair()
+
+    const did = `did:web:${domain}`
+
+    const didDocument = createDidWebDocument(did, publicKey)
+
+    const issuer = await issuerRepository.create({
+      user_id: userId,
+      domain,
+      did,
+      public_key: publicKey,
+      private_key_encrypted: privateKey
+    })
+
+    return { did, didDocument }
+  }
+}
+
+export default new IssuerService()
+```
+
+---
+
+# 🎓 8. Module CREDENTIAL
+
+---
+
+## 📄 credential.controller.ts
+
+```ts
+import { Request, Response } from 'express'
+import credentialService from '../../services/credential.service'
+
+export const issueCredential = async (req: Request, res: Response) => {
+  const result = await credentialService.issue(req.user.id, req.body)
+  res.json(result)
+}
+```
+
+---
+
+## 📄 credential.service.ts
+
+```ts
+import issuerRepository from '../repositories/issuer.repository'
+import credentialRepository from '../repositories/credential.repository'
+import { agent } from '../config/veramo'
+
+class CredentialService {
+  async issue(userId: string, data: any) {
+    const issuer = await issuerRepository.findByUserId(userId)
+
+    if (!issuer.is_verified) {
+      throw new Error('Domain not verified')
+    }
+
+    const vc = await agent.createVerifiableCredential({
+      credential: {
+        issuer: { id: issuer.did },
+        credentialSubject: {
+          name: data.student_name,
+          degree: data.degree
+        }
+      },
+      proofFormat: 'jwt'
+    })
+
+    return await credentialRepository.create(vc)
+  }
+}
+
+export default new CredentialService()
+```
+
+---
+
+# 🔍 9. Module VERIFICATION
+
+---
+
+## 📄 verification.service.ts
+
+```ts
+import axios from 'axios'
+import { agent } from '../config/veramo'
+
+class VerificationService {
+  async verifyCredential(vc: any) {
+    const issuerDid = vc.issuer
+
+    const domain = issuerDid.replace('did:web:', '')
+
+    const { data: didDoc } = await axios.get(
+      `https://${domain}/.well-known/did.json`
+    )
+
+    const result = await agent.verifyCredential({ credential: vc })
+
+    return result
+  }
+}
+
+export default new VerificationService()
+```
+
+---
+
+# 🧠 10. Veramo Setup
+
+## 📄 config/veramo.ts
+
+```ts
+import { createAgent } from '@veramo/core'
+import { CredentialPlugin } from '@veramo/credential-w3c'
+
+export const agent = createAgent({
+  plugins: [
+    new CredentialPlugin()
+  ]
+})
+```
+
+---
+
+# 🗄️ 11. Repository Example
+
+## 📄 repositories/issuer.repository.ts
+
+```ts
+class IssuerRepository {
+  async create(data: any) {
+    // insert into DB
+  }
+
+  async findByUserId(userId: string) {
+    // query DB
+  }
+}
+
+export default new IssuerRepository()
+```
+
+---
+
+# 🔐 12. Middleware JWT
+
+```ts
+import jwt from 'jsonwebtoken'
+
+export const authMiddleware = (req: any, res: any, next: any) => {
+  const token = req.headers.authorization?.split(' ')[1]
+
+  const decoded = jwt.verify(token, process.env.JWT_SECRET!)
+
+  req.user = decoded
+
+  next()
+}
+```
+
+---
+
+# 📦 13. Utils importants
+
+## did.util.ts
+
+```ts
+export const createDidWebDocument = (did: string, publicKey: string) => {
+  return {
+    id: did,
+    verificationMethod: [
+      {
+        id: `${did}#owner`,
+        type: 'Ed25519VerificationKey2020',
+        controller: did,
+        publicKeyMultibase: publicKey
+      }
+    ]
+  }
+}
+```
+
+---
+
+# 🔐 14. Sécurité (implémentation)
+
+* chiffrer private_key
+* validation Zod
+* rate limit
+* helmet
+
+---
+
+# 🚀 15. Résumé
+
+✔ Architecture propre (Controller / Service / Repo)
+✔ did:web intégré correctement
+✔ Veramo prêt
+✔ Code extensible
+
+---
+
+# ⚡ 16. MVP express (priorité : livrer vite)
+
+**Règle :** tout ce qui n’est pas dans la liste ci‑dessous est **hors MVP** (voir §17). Pas de wallet, pas de multi‑blockchain, pas de trust registry public.
+
+## Inclus dans le MVP (ordre logique)
+
+1. **Auth** : register / login, JWT avec expiration, payload minimal.
+2. **Issuer** : enregistrer domaine + génération DID `did:web` + stockage clés (privée chiffrée).
+3. **Preuve de domaine minimale** : marquer `is_verified` seulement après contrôle manuel **ou** une preuve simple (ex. fichier `.well-known/did.json` joignable + DNS pointant vers l’école) — à documenter en une page, pas besoin d’automatisation parfaite au jour 1.
+4. **Émission** : un type de credential (diplôme) : sujet fixe (nom, diplôme, école), preuve JWT via Veramo, persistance `vc_json`.
+5. **Vérification** : endpoint qui accepte le VC (ou JWT) et retourne valide / invalide ; résolution `https://{domain}/.well-known/did.json` avec **timeout** (ex. 5–10 s) et erreur métier sans stack trace.
+6. **Sécurité MVP** : Zod sur les entrées, Helmet, rate limit basique sur `/auth` et `/verify`, erreurs format cohérent.
+
+## Explicitement hors MVP (ne pas bloquer la sortie)
+
+* Révocation avancée (status list production), cache DID distribué, MFA, audit log complet.
+* Intégration SIS / ATS, API partenaires RH, tableau de bord employeur.
+* Wallet étudiant, QR avancé, multi‑méthodes DID.
+* Observabilité « prod mature » (tout peut commencer par logs structurés simples).
+
+**Objectif temps :** une **école pilote + un parcours vérif employeur** (même manuel côté process) valident le MVP ; le reste est itération.
+
+---
+
+# 📋 17. Revue consolidée — améliorations & backlog (post‑MVP / phases)
+
+Tout ce qui suit reprend l’analyse produit, technique, sécurité, scale, business et GTM. **Classé par phase** pour ne pas diluer le MVP.
+
+## Phase A — juste après MVP (1–4 semaines)
+
+**Produit**
+
+* Parcours vérif « copy‑paste JWT / upload fichier » + libellés clairs (valide / invalide / émetteur inconnu).
+* Processus `is_verified` documenté (qui valide, critères minimum).
+
+**Technique**
+
+* **Timeouts + erreurs typées** sur toute résolution DID externe ; pas d’appel HTTP sans borne.
+* Tests d’intégration : alignement **clé en DB ↔ `did.json` ↔ signature Veramo** (une régression ici casse toute la confiance).
+
+**Sécurité**
+
+* Rate limit renforcé sur `/verify` ; rotation de clés documentée (même si procédure manuelle au début).
+* Jamais de clé privée ou stack trace dans les réponses API.
+
+## Phase B — traction & confiance (1–3 mois)
+
+**Produit / marché**
+
+* Beachhead : une filière / une école partenaire + **un employeur** qui utilise la vérif sur un vivier (stages, alternance).
+* Messaging sans « blockchain » : preuve liée au domaine officiel, standard ouvert, vérif en secondes.
+
+**Technique**
+
+* **Révocation v1** (liste par issuer ou status list minimal) — indispensable avant volume.
+* Schéma de credential versionné (champs obligatoires, types).
+* Cache DID optionnel (TTL court) si latence ou domaines lents deviennent un problème.
+
+**Sécurité**
+
+* MFA pour comptes émetteurs ; audit log (qui a émis quoi, quand).
+* Revue « insider » : compte issuer compromis = émission de faux VC signés — mitigation par process + monitoring.
+
+## Phase C — scale & plateforme (3–12 mois)
+
+**Technique / robustesse**
+
+* Circuit breaker sur résolution DID ; métriques (latence vérif, taux d’échec par domaine).
+* Index DB sur `issuer_did`, dates, statut révocation ; idempotence sur émission si retries clients.
+
+**Produit / infra de confiance**
+
+* Trust layer optionnel : registre d’émetteurs reconnus, partenariats (chambres, ordres, grandes entreprises).
+* API vérification pour intégrateurs RH ; pricing B2B simple (forfait + volume).
+
+**Business**
+
+* Payeur principal : **écoles** (SaaS) et/ou **entreprises** (packs de vérifications) ; services d’onboarding DNS à marge élevée au début.
+
+## Phase D — vision 12–24 mois
+
+* Élargissement : certificats de formation, attestations pro (pas seulement « diplôme »).
+* Connecteurs SIS / exports ; conformité et schémas sectoriels si besoin B2G.
+* Coexistence éventuelle d’autres méthodes DID si le marché l’exige.
+
+---
+
+## Risques & critique (rappel — à ne pas oublier)
+
+| Risque | Mitigation pragmatique |
+|--------|-------------------------|
+| Aucun employeur ne demande la vérif | Signer **un** pilote employeur en même temps qu’une école. |
+| Friction DNS / domaine | Accompagnement humain + doc courte ; pas tout automatiser au MVP. |
+| Confiance = pas que la crypto | Liste blanche / validation des premiers issuers ; réputation. |
+| Compromission compte issuer | MFA + audit + révocation (Phase B). |
+| `did.json` inaccessible / lent | Timeout + messages clairs + cache plus tard. |
+
+**Simplification radicale si le projet stagne :** une école, un domaine, un type de diplôme, une page de vérif — rien d’autre jusqu’à preuve d’usage.
+
+---
+
+## Synthèse « 3 + 3 + 1 » (déjà priorisé ci‑dessus)
+
+* **3 produit :** parcours vérif clair ; `is_verified` explicite ; révocation v1 (Phase B).
+* **3 tech :** timeouts DID ; tests alignement clé ; observabilité minimale puis métriques (A → C).
+* **1 validation marché :** **1 employeur + 1 école + 1 promotion**, métrique temps de vérif / taux d’usage sur 30–60 jours.
+
+---

@@ -1,0 +1,64 @@
+{
+  "rules": [
+    {
+      "name": "Architecture Enforcement",
+      "rule": "Always separate controller, service, and repository layers. Never mix responsibilities."
+    },
+    {
+      "name": "No Business Logic in Controllers",
+      "rule": "Controllers must only handle HTTP request/response. All logic must be in services."
+    },
+    {
+      "name": "Service Layer Responsibility",
+      "rule": "Services must contain all business logic including DID resolution, credential issuance, and verification."
+    },
+    {
+      "name": "Repository Isolation",
+      "rule": "Repositories must only handle database queries and never include business logic."
+    },
+    {
+      "name": "did:web Compliance",
+      "rule": "All DIDs must follow did:web standard and be resolved via HTTPS .well-known/did.json."
+    },
+    {
+      "name": "Credential Integrity",
+      "rule": "Never modify a Verifiable Credential after it has been signed."
+    },
+    {
+      "name": "Security - Private Keys",
+      "rule": "Private keys must always be encrypted in storage and never exposed in API responses."
+    },
+    {
+      "name": "Security - Input Validation",
+      "rule": "All inputs must be validated using schema validation (Zod or Joi)."
+    },
+    {
+      "name": "JWT Security",
+      "rule": "JWT tokens must always have expiration and contain minimal payload."
+    },
+    {
+      "name": "External Fetch Safety",
+      "rule": "All external HTTP requests (DID resolution) must include timeout and error handling."
+    },
+    {
+      "name": "Clean Code",
+      "rule": "Functions must be small, descriptive, and follow single responsibility principle."
+    },
+    {
+      "name": "File Size Limit",
+      "rule": "Files must not exceed 300 lines. Split into modules if needed."
+    },
+    {
+      "name": "Naming Convention",
+      "rule": "Use explicit and meaningful variable and function names. Avoid generic names."
+    },
+    {
+      "name": "Error Handling",
+      "rule": "All errors must follow a consistent format and must not expose internal stack traces."
+    },
+    {
+      "name": "API Consistency",
+      "rule": "All endpoints must follow REST conventions and use consistent response structures."
+    }
+  ]
+}
